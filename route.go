@@ -99,10 +99,19 @@ func (rt *EntityRoute[Ent, EP]) generateOperation() {
 		panic("generate OpenAPI operation: can not get type tag")
 	}
 
-	// we register the /{entity}/{id} path ID parameter once
-	// and save it as an OpenAPI  path parameter (so we don't have to duplicate it on
-	// every OpenAPI operation.
-	{
+	var custom *CustomEntityProvider[Ent]
+	switch p := any(rt.provider).(type) {
+	case CustomEntityProvider[Ent]:
+		custom = &p
+	case *CustomEntityProvider[Ent]:
+		custom = p
+	}
+	get := custom == nil || custom.GetFunc != nil
+	update := custom == nil || custom.UpdateFunc != nil
+	remove := custom == nil || custom.DeleteFunc != nil
+
+	// Register the shared ID parameter only for routes with an item operation.
+	if get || update || remove {
 		entityPath := path.Join(rt.path, "{id}")
 		param := openapi3.NewPathParameter("id")
 		param.Description = "id of the " + tag
@@ -117,12 +126,19 @@ func (rt *EntityRoute[Ent, EP]) generateOperation() {
 		})
 	}
 
-	for _, method := range []string{
-		http.MethodPost,
-		http.MethodGet,
-		http.MethodPut,
-		http.MethodDelete,
+	for _, operation := range []struct {
+		method  string
+		enabled bool
+	}{
+		{http.MethodPost, custom == nil || custom.CreateFunc != nil},
+		{http.MethodGet, get},
+		{http.MethodPut, update},
+		{http.MethodDelete, remove},
 	} {
+		if !operation.enabled {
+			continue
+		}
+		method := operation.method
 		op := openapi3.NewOperation()
 		op.Tags = append(op.Tags, tag)
 		if (method == http.MethodPost || method == http.MethodPut) && tag != "string" {
@@ -193,7 +209,9 @@ func (rt *EntityRoute[Ent, EP]) generateOperation() {
 
 	}
 
-	rt.generateList()
+	if custom == nil || custom.ListFunc != nil {
+		rt.generateList()
+	}
 }
 
 func (rt *EntityRoute[Ent, EP]) generateList() {
